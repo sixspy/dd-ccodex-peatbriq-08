@@ -54,6 +54,10 @@
           <span class="muted">已结批</span></div>
         <div class="card"><h2>垛场余吨</h2><div class="stat">${dash.stack.remain_tons_total}</div>
           <span class="muted">垛位 ${dash.stack.stack_count}</span></div>
+        <div class="card"><h2>试烧闭环</h2><div class="stat">${dash.trial.closed_count}</div>
+          <span class="muted">已闭环 / 共 ${dash.trial.lot_count} 试烧批</span></div>
+        <div class="card"><h2>正式可售</h2><div class="stat">${dash.sales.sellable_count}</div>
+          <span class="muted">可售批次 · 分红 ${dash.sales.dividend.total} 元</span></div>
         <div class="card"><h2>累计发运</h2><div class="stat">${dash.ship.shipped_tons}</div>
           <span class="muted">扣垛吨</span></div>
         <div class="card"><h2>外置仪器</h2>
@@ -344,8 +348,20 @@
   async function renderCalorific() {
     const shifts = await API.get("/api/shifts");
     const certs = await API.get("/api/certs");
+    const lots = await API.get("/api/trial-lots");
     const open = shifts.filter((s) => s.batched || true);
     main.innerHTML = `
+      <div class="card">
+        <h2>试烧热值台账</h2>
+        <form class="inline" id="form-heat">
+          <label>试烧批次<select name="lot_id">${lots.filter((l) => !l.closed).map((l) => `<option value="${l.id}">${l.lot_code}</option>`).join("")}</select></label>
+          <label>MJ/kg<input name="mj_per_kg" type="number" step="0.01" value="19.2" /></label>
+          <label>含水%<input name="moisture_pct" type="number" step="0.1" value="22" /></label>
+          <label><input name="use_stub" type="checkbox" /> 热量计联机</label>
+          <button type="submit">记试烧热值</button>
+        </form>
+        <p class="muted">平行样须 ≥2 条且均为实测，才允许试烧闭环转可售。</p>
+      </div>
       <div class="card">
         <h2>热值采样</h2>
         <form class="inline" id="form-sample">
@@ -376,6 +392,29 @@
           { key: "status", label: "状态" },
         ])}
       </div>`;
+    const heatForm = document.getElementById("form-heat");
+    if (heatForm) {
+      heatForm.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.target);
+        const lotId = parseInt(fd.get("lot_id"), 10);
+        if (!lotId) {
+          flash("先开试烧批次", "err");
+          return;
+        }
+        try {
+          await API.post(`/api/trial-lots/${lotId}/heat-readings`, {
+            mj_per_kg: fd.get("mj_per_kg") ? parseFloat(fd.get("mj_per_kg")) : null,
+            moisture_pct: fd.get("moisture_pct") ? parseFloat(fd.get("moisture_pct")) : null,
+            use_stub: fd.get("use_stub") === "on",
+          });
+          flash("试烧热值已记", "ok");
+          renderCalorific();
+        } catch (e) {
+          flash(e.message, "err");
+        }
+      };
+    }
     document.getElementById("form-sample").onsubmit = async (ev) => {
       ev.preventDefault();
       const fd = new FormData(ev.target);
@@ -568,6 +607,147 @@
     };
   }
 
+  async function renderTrial() {
+    const [lots, shifts] = await Promise.all([API.get("/api/trial-lots"), API.get("/api/shifts")]);
+    const batched = shifts.filter((s) => s.batched);
+    main.innerHTML = `
+      <div class="card">
+        <h2>立试烧批次</h2>
+        <form class="inline" id="form-lot">
+          <label>批次号<input name="lot_code" required /></label>
+          <label>压砖机次<select name="shift_id">${batched.map((s) => `<option value="${s.id}">${s.shift_code}</option>`).join("")}</select></label>
+          <label>计划吨<input name="planned_tons" type="number" step="0.1" value="11.5" /></label>
+          <label>备注<input name="note" /></label>
+          <button type="submit">开试烧</button>
+        </form>
+        <p class="muted">须先结批机次。试烧可售须闭环，不得由调度页单独刷绿。</p>
+      </div>
+      <div class="card">
+        <h2>试烧批次一览</h2>
+        ${tableFrom(lots, [
+          { key: "lot_code", label: "批次" },
+          { key: "shift_code", label: "机次" },
+          { key: "planned_tons", label: "计划吨" },
+          {
+            key: "closed",
+            label: "闭环",
+            fmt: (r) => (r.closed ? "<span class='badge ok'>已闭环</span>" : "<span class='badge warn'>试烧中</span>"),
+          },
+          { key: "status", label: "状态" },
+        ])}
+        <div id="lot-ops"></div>
+      </div>`;
+    const ops = document.getElementById("lot-ops");
+    lots
+      .filter((l) => !l.closed)
+      .forEach((l) => {
+        const b = el("button", "", `闭环 ${l.lot_code}`);
+        b.onclick = async () => {
+          try {
+            const res = await API.post(`/api/trial-lots/${l.id}/close`, {});
+            flash(`已闭环并转可售：${res.sales_batch.batch_code}`, "ok");
+            renderTrial();
+          } catch (e) {
+            flash(e.message, "err");
+          }
+        };
+        ops.appendChild(b);
+      });
+    const f = document.getElementById("form-lot");
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      try {
+        await API.post("/api/trial-lots", {
+          lot_code: fd.get("lot_code"),
+          shift_id: parseInt(fd.get("shift_id"), 10),
+          planned_tons: parseFloat(fd.get("planned_tons")),
+          note: fd.get("note") || "",
+        });
+        flash("试烧批次已开", "ok");
+        renderTrial();
+      } catch (e) {
+        flash(e.message, "err");
+      }
+    };
+  }
+
+  async function renderDispatch() {
+    const [sales, dividend, mutex] = await Promise.all([
+      API.get("/api/sales-batches"),
+      API.get("/api/dividend"),
+      API.get("/api/mutex"),
+    ]);
+    const sellable = sales.filter((b) => b.sellable === 1 && b.status === "正式");
+    main.innerHTML = `
+      <div class="card">
+        <h2>正式可售栏</h2>
+        ${tableFrom(sales, [
+          { key: "batch_code", label: "销售批次" },
+          { key: "lot_code", label: "试烧批次" },
+          { key: "planned_tons", label: "可售吨" },
+          {
+            key: "sellable",
+            label: "可售",
+            fmt: (r) =>
+              r.sellable && r.status === "正式"
+                ? "<span class='badge ok'>可售</span>"
+                : "<span class='badge warn'>冻结</span>",
+          },
+          { key: "cert_code", label: "热值证" },
+        ])}
+        <p class="muted">试烧闭环前无可售行；可售行与闭环同事务落库。</p>
+      </div>
+      <div class="card">
+        <h2>批次发运</h2>
+        <form class="inline" id="form-sd">
+          <label>发运单<input name="dispatch_code" required /></label>
+          <label>销售批次<select name="batch_id">${sellable.map((b) => `<option value="${b.id}">${b.batch_code}</option>`).join("")}</select></label>
+          <label>吨<input name="tons_out" type="number" step="0.1" required /></label>
+          <button type="submit">扣批发运</button>
+        </form>
+      </div>
+      <div class="card">
+        <h2>分红榜 · 每吨 ${dividend.rate_per_ton} 元</h2>
+        ${tableFrom(dividend.rows, [
+          { key: "batch_code", label: "销售批次" },
+          { key: "cert_status", label: "证状态" },
+          { key: "dispatched_tons", label: "实测发运吨" },
+        ])}
+        <div class="stat">${dividend.total}</div>
+        <p class="muted">只认闭环 + 正式可售 + 实测发运；假可售/假发运不进榜。</p>
+      </div>
+      <div class="card">
+        <h2>试烧可售锁痕迹</h2>
+        ${tableFrom((mutex.traces || []).filter((t) => t.lock_name.indexOf("试烧可售锁") >= 0), [
+          { key: "lock_name", label: "锁" },
+          { key: "actor", label: "工号" },
+          { key: "outcome", label: "结果" },
+          { key: "created_at", label: "时间" },
+        ])}
+      </div>`;
+    const f = document.getElementById("form-sd");
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      const fd = new FormData(ev.target);
+      const bid = parseInt(fd.get("batch_id"), 10);
+      if (!bid) {
+        flash("暂无可售批次", "err");
+        return;
+      }
+      try {
+        await API.post(`/api/sales-batches/${bid}/dispatch`, {
+          dispatch_code: fd.get("dispatch_code"),
+          tons_out: parseFloat(fd.get("tons_out")),
+        });
+        flash("批次发运已记账", "ok");
+        renderDispatch();
+      } catch (e) {
+        flash(e.message, "err");
+      }
+    };
+  }
+
   function bindNav() {
     /* 顶栏由 vue-shell.js 托管 */
   }
@@ -578,6 +758,8 @@
     dry: renderDry,
     press: renderPress,
     calorific: renderCalorific,
+    trial: renderTrial,
+    dispatch: renderDispatch,
     stack: renderStack,
     ship: renderShip,
     stubs: renderStubs,

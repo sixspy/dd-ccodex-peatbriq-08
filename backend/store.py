@@ -214,6 +214,54 @@ CREATE TABLE IF NOT EXISTS stub_moisture_meter (
   last_pct REAL,
   updated_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS trial_lots (
+  id INTEGER PRIMARY KEY,
+  lot_code TEXT NOT NULL UNIQUE,
+  shift_id INTEGER NOT NULL REFERENCES press_shifts(id),
+  planned_tons REAL NOT NULL DEFAULT 0,
+  closed INTEGER NOT NULL DEFAULT 0,
+  closed_at TEXT DEFAULT '',
+  closure_token TEXT DEFAULT '',
+  status TEXT NOT NULL DEFAULT '试烧中',
+  operator TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trial_heat_readings (
+  id INTEGER PRIMARY KEY,
+  lot_id INTEGER NOT NULL REFERENCES trial_lots(id),
+  seq INTEGER NOT NULL,
+  mj_per_kg REAL NOT NULL,
+  moisture_pct REAL NOT NULL,
+  source TEXT NOT NULL DEFAULT '手工',
+  captured_at TEXT NOT NULL,
+  UNIQUE(lot_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS sales_batches (
+  id INTEGER PRIMARY KEY,
+  batch_code TEXT NOT NULL UNIQUE,
+  lot_id INTEGER NOT NULL UNIQUE REFERENCES trial_lots(id),
+  cert_id INTEGER NOT NULL REFERENCES calorific_certs(id),
+  planned_tons REAL NOT NULL DEFAULT 0,
+  sellable INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT '冻结',
+  sellable_token TEXT DEFAULT '',
+  operator TEXT DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS sales_dispatches (
+  id INTEGER PRIMARY KEY,
+  dispatch_code TEXT NOT NULL UNIQUE,
+  batch_id INTEGER NOT NULL REFERENCES sales_batches(id),
+  tons_out REAL NOT NULL,
+  operator TEXT DEFAULT '',
+  created_at TEXT NOT NULL
+);
 """
 
 

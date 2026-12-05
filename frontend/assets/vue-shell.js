@@ -35,6 +35,8 @@ createApp({
           {h:'/dry.html', t:'晾晒含水'},
           {h:'/press.html', t:'机次结批'},
           {h:'/calorific.html', t:'热值检定'},
+          {h:'/trial.html', t:'试烧闭环'},
+          {h:'/dispatch.html', t:'销售调度'},
           {h:'/stack.html', t:'垛码入库'},
           {h:'/ship.html', t:'发运扣垛'},
           {h:'/stubs.html', t:'外置空桩'}

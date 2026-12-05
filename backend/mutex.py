@@ -9,36 +9,40 @@ from backend import store
 
 
 def acquire(conn, lock_name: str, actor: str, ttl_seconds: int = 120) -> dict:
+    """原子抢锁：单条 upsert 的 rowcount 判定胜负，避免读后写双成。
+
+    同一持锁人再次抢同一把锁视为争用落败（不重入），防止同账号双开记两笔。
+    """
     now = datetime.now(timezone.utc)
-    held = store.fetchone(conn, "SELECT * FROM mutex_holders WHERE lock_name=?", (lock_name,))
-    if held and held["holder"] != actor:
-        exp = held.get("expires_at")
-        if exp and datetime.fromisoformat(exp) > now:
-            conn.execute(
-                "INSERT INTO mutex_traces(lock_name, actor, outcome, created_at) VALUES (?,?,?,?)",
-                (lock_name, actor, "lost", now.isoformat()),
-            )
-            conn.commit()
-            raise HTTPException(status_code=409, detail="互斥锁被占用")
-    gen = (int(held["generation"]) + 1) if held else 1
     expires = (now + timedelta(seconds=ttl_seconds)).isoformat()
-    conn.execute(
+    cur = conn.execute(
         """
         INSERT INTO mutex_holders(lock_name, holder, generation, expires_at)
-        VALUES (?,?,?,?)
+        VALUES (?,?,1,?)
         ON CONFLICT(lock_name) DO UPDATE SET
           holder=excluded.holder,
-          generation=excluded.generation,
+          generation=mutex_holders.generation + 1,
           expires_at=excluded.expires_at
+        WHERE mutex_holders.holder != excluded.holder
+          AND mutex_holders.expires_at <= ?
         """,
-        (lock_name, actor, gen, expires),
+        (lock_name, actor, expires, now.isoformat()),
     )
+    won = cur.rowcount == 1
     conn.execute(
         "INSERT INTO mutex_traces(lock_name, actor, outcome, created_at) VALUES (?,?,?,?)",
-        (lock_name, actor, "won", now.isoformat()),
+        (lock_name, actor, "won" if won else "lost", now.isoformat()),
     )
     conn.commit()
-    return {"lock_name": lock_name, "holder": actor, "generation": gen, "expires_at": expires}
+    if not won:
+        raise HTTPException(status_code=409, detail="互斥锁被占用")
+    held = store.fetchone(conn, "SELECT * FROM mutex_holders WHERE lock_name=?", (lock_name,))
+    return {
+        "lock_name": lock_name,
+        "holder": actor,
+        "generation": int(held["generation"]),
+        "expires_at": held["expires_at"],
+    }
 
 
 def release(conn, lock_name: str, actor: str) -> dict:

@@ -43,13 +43,25 @@ python scripts/loc_count.py
 2. 晾晒架未收杆 → 禁止接入压砖机次  
 3. 机次未结批 → 禁止出具**正式**热值证（影子证可试算）  
 4. 无合格正式热值证 → 禁止垛入库与发运扣吨  
-5. 外置氧弹热量计 / 含水快测仪默认为空桩，须联机或手工录入并留痕
+5. 外置氧弹热量计 / 含水快测仪默认为空桩，须联机或手工录入并留痕  
+6. 试烧批次转可售：可售标记与试烧合格闭环**同一事务**；闭环未完成，销售批次表不出现可售行  
+7. 试烧合格闭环须「热值台账齐套（平行样≥2 且均实测）+ 正式合格热值证」；调度页不得单独把试烧刷成可售  
+8. 分红只认「闭环 + 正式可售 + 实测发运吨」；假可售 / 假热值齐 / 假发运均不进榜
 
 ## 后端模块（≥5）
 
 `cut_flow` `dry_flow` `press_batch_flow` `calorific_flow` `stack_flow` `ship_flow`  
-`calorimeter_stub` `moisture_stub` · `store` `identity` `mutex` `policy` · `peat_rules` `domain_ref`
+`trial_flow` `sales_batch_flow` `heat_ledger` · `calorimeter_stub` `moisture_stub` · `store` `identity` `mutex` `policy` · `peat_rules` `domain_ref`
 
 ## 前端视图（≥3）
 
-总览、湿基采掘、晾晒含水、机次结批、热值检定、垛码入库、发运扣垛、外置空桩（8 页）
+总览、湿基采掘、晾晒含水、机次结批、热值检定、垛码入库、发运扣垛、外置空桩、试烧闭环、销售调度（10 页）
+
+## 争用脚本
+
+```bash
+uvicorn app:app --port 13440 &
+python scripts/race_pb_f08_trial.py --base http://127.0.0.1:13440
+```
+
+脚本双线程并发闭环同一试烧批次，断言恰一笔胜出、可售行仅一条（peatbriq-08 锁争用）。

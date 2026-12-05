@@ -13,15 +13,18 @@ from backend import (
     calorimeter_stub,
     cut_flow,
     dry_flow,
+    heat_ledger,
     identity,
     moisture_stub,
     mutex,
     peat_rules,
     policy,
     press_batch_flow,
+    sales_batch_flow,
     ship_flow,
     stack_flow,
     store,
+    trial_flow,
 )
 from backend import domain_ref
 
@@ -124,6 +127,8 @@ def api_dashboard(authorization: str | None = Header(default=None)):
         "calorific": calorific_flow.calorific_board(conn),
         "stack": stack_flow.stack_board(conn),
         "ship": ship_flow.ship_board(conn),
+        "trial": trial_flow.board(conn),
+        "sales": sales_batch_flow.board(conn),
         "calorimeter": calorimeter_stub.get_state(conn),
         "moisture_meter": moisture_stub.get_state(conn),
     }
@@ -530,6 +535,134 @@ def api_dispatch(body: DispatchBody, authorization: str | None = Header(default=
         )
     except Exception as e:
         raise map_err(e) from e
+
+
+# ---------- trial / sales ----------
+class TrialLotBody(BaseModel):
+    lot_code: str
+    shift_id: int
+    planned_tons: float
+    note: str = ""
+
+
+class TrialHeatBody(BaseModel):
+    mj_per_kg: float | None = None
+    moisture_pct: float | None = None
+    use_stub: bool = False
+
+
+class MarkSellableBody(BaseModel):
+    lot_id: int
+
+
+class SalesDispatchBody(BaseModel):
+    dispatch_code: str
+    tons_out: float
+
+
+@app.get("/api/trial-lots")
+def api_trial_lots(authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    return trial_flow.list_lots(db())
+
+
+@app.post("/api/trial-lots")
+def api_open_trial_lot(body: TrialLotBody, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return trial_flow.create_lot(
+            db(),
+            lot_code=body.lot_code,
+            shift_id=body.shift_id,
+            planned_tons=body.planned_tons,
+            note=body.note,
+            actor=user["login_name"],
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.get("/api/trial-lots/{lot_id}")
+def api_trial_lot(lot_id: int, authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    lot = trial_flow.get_lot(db(), lot_id)
+    if not lot:
+        raise HTTPException(status_code=404, detail="试烧批次不存在")
+    lot = dict(lot)
+    lot["heat_readings"] = heat_ledger.list_readings(db(), lot_id)
+    lot["sales_batch"] = store.fetchone(
+        db(), "SELECT * FROM sales_batches WHERE lot_id=?", (lot_id,)
+    )
+    return lot
+
+
+@app.post("/api/trial-lots/{lot_id}/heat-readings")
+def api_trial_heat(
+    lot_id: int,
+    body: TrialHeatBody,
+    authorization: str | None = Header(default=None),
+):
+    user = actor_from(authorization, write=True)
+    try:
+        return heat_ledger.add_reading(
+            db(),
+            lot_id=lot_id,
+            mj_per_kg=body.mj_per_kg,
+            moisture_pct=body.moisture_pct,
+            use_stub=body.use_stub,
+            actor=user["login_name"],
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.post("/api/trial-lots/{lot_id}/close")
+def api_trial_close(lot_id: int, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return trial_flow.close_lot(db(), lot_id, user["login_name"])
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.get("/api/sales-batches")
+def api_sales_batches(authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    return sales_batch_flow.list_batches(db())
+
+
+@app.post("/api/sales-batches/mark-sellable")
+def api_mark_sellable(body: MarkSellableBody, authorization: str | None = Header(default=None)):
+    user = actor_from(authorization, write=True)
+    try:
+        return sales_batch_flow.mark_sellable(db(), body.lot_id, user["login_name"])
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.post("/api/sales-batches/{batch_id}/dispatch")
+def api_sales_dispatch(
+    batch_id: int,
+    body: SalesDispatchBody,
+    authorization: str | None = Header(default=None),
+):
+    user = actor_from(authorization, write=True)
+    try:
+        return sales_batch_flow.dispatch_batch(
+            db(),
+            batch_id,
+            dispatch_code=body.dispatch_code,
+            tons_out=body.tons_out,
+            actor=user["login_name"],
+        )
+    except Exception as e:
+        raise map_err(e) from e
+
+
+@app.get("/api/dividend")
+def api_dividend(authorization: str | None = Header(default=None)):
+    actor_from(authorization)
+    return sales_batch_flow.dividend(db())
 
 
 # ---------- stubs ----------
